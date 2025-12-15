@@ -75,7 +75,8 @@ const generateCampaignData = (name: string, id: string): Recruiter => {
       name: `Candidate ${i}`,
       appliedDate: date.toISOString(),
       source: 'LinkedIn',
-      category
+      category,
+      actionType: 'APPLY'
     });
   }
 
@@ -111,16 +112,20 @@ export const getStoredData = (): Recruiter[] => {
 
   // Backward compatibility migration:
   // Convert old isMandarin boolean to category string if needed
+  // Ensure actionType is set
   return data.map(r => ({
       ...r,
       weeklyCount: r.weeklyCount !== undefined ? r.weeklyCount : 0,
       applicants: r.applicants.map((app: any) => {
-          if (app.category) return app;
-          // Migration logic
-          const isMan = app.isMandarin === true;
+          let category = app.category;
+          if (!category) {
+             const isMan = app.isMandarin === true;
+             category = isMan ? 'MANDARIN' : 'NON_MANDARIN';
+          }
           return {
               ...app,
-              category: isMan ? 'MANDARIN' : 'NON_MANDARIN'
+              category,
+              actionType: app.actionType || 'APPLY'
           } as Applicant;
       })
   }));
@@ -174,7 +179,7 @@ export const updateRecruiterName = (id: string, newName: string): boolean => {
   return true;
 };
 
-const createApplicants = (count: number, startCount: number, dateStr?: string, category: ApplicantCategory = 'OTHER'): Applicant[] => {
+const createApplicants = (count: number, startCount: number, dateStr?: string, category: ApplicantCategory = 'OTHER', actionType: 'APPLY' | 'DROP' = 'APPLY'): Applicant[] => {
     // Create date at noon local time to avoid timezone boundary issues
     let dateObj = new Date();
     if (dateStr) {
@@ -189,6 +194,7 @@ const createApplicants = (count: number, startCount: number, dateStr?: string, c
     let prefix = 'O';
     if (category === 'MANDARIN') prefix = 'M';
     if (category === 'NON_MANDARIN') prefix = 'NM';
+    if (actionType === 'DROP') prefix = 'DROP';
 
     for (let i = 0; i < count; i++) {
       newApps.push({
@@ -197,59 +203,22 @@ const createApplicants = (count: number, startCount: number, dateStr?: string, c
         name: `Candidate ${startCount + i + 1} (${prefix})`,
         appliedDate: dateObj.toISOString(),
         source: sourceLabel,
-        category
+        category,
+        actionType
       });
     }
     return newApps;
 };
 
-// Directly adds X applicants to the selected date. Supports negative numbers to remove.
-// Now handles categories properly.
-export const addManualApplicants = (recruiterId: string, countToAdd: number, targetDateStr: string, category: ApplicantCategory): Recruiter | null => {
-    if (countToAdd === 0) return null;
-    
-    const all = getStoredData();
-    const index = all.findIndex(r => r.id === recruiterId);
-    if (index === -1) return null;
-
-    const recruiter = all[index];
-
-    if (countToAdd > 0) {
-        // Add applicants
-        const newApps = createApplicants(countToAdd, recruiter.applicants.length, targetDateStr, category);
-        recruiter.applicants = [...recruiter.applicants, ...newApps];
-    } else {
-        // Remove applicants (Deduct)
-        const removeCount = Math.abs(countToAdd);
-        
-        // Filter out the ones matching the requested type to remove specifically from that pool first
-        const sameType = recruiter.applicants.filter(a => a.category === category);
-        const otherType = recruiter.applicants.filter(a => a.category !== category);
-        
-        if (removeCount >= sameType.length) {
-            // Remove all of this type
-            recruiter.applicants = otherType;
-        } else {
-            // Remove from the end of sameType (LIFO)
-            const keptSameType = sameType.slice(0, sameType.length - removeCount);
-            recruiter.applicants = [...otherType, ...keptSameType];
-        }
-    }
-    
-    all[index] = recruiter;
-    saveData(all);
-    return recruiter;
-};
-
 /**
- * Syncs the absolute counts for Mandarin, Non-Mandarin, and Total.
- * Implicitly calculates "Other" category to make the total match.
+ * Syncs the absolute counts for Mandarin, Non-Mandarin, Total Apply, and Drop Resume.
  */
 export const syncCategoryCounts = (
     recruiterId: string, 
     mandarinTotal: number, 
     nonMandarinTotal: number, 
-    grandTotal: number,
+    grandTotalApply: number,
+    dropResumeTotal: number,
     targetDateStr?: string
 ): Recruiter | null => {
   const all = getStoredData();
@@ -258,16 +227,31 @@ export const syncCategoryCounts = (
 
   const recruiter = all[index];
   
-  // Calculate needed 'Other' count
-  // If user sets Total < (M + NM), we force Total = M + NM to maintain data integrity
-  // or we reduce Other to 0. 
-  let neededOther = grandTotal - mandarinTotal - nonMandarinTotal;
+  // 1. Handle Drop Resumes
+  const currentDrops = recruiter.applicants.filter(a => a.actionType === 'DROP');
+  let finalDrops = [...currentDrops];
+  const diffDrops = dropResumeTotal - currentDrops.length;
+  
+  if (diffDrops > 0) {
+      // Add more drops
+      const newDrops = createApplicants(diffDrops, recruiter.applicants.length, targetDateStr, 'OTHER', 'DROP');
+      finalDrops = [...finalDrops, ...newDrops];
+  } else if (diffDrops < 0) {
+      // Remove drops
+      finalDrops = finalDrops.slice(0, dropResumeTotal);
+  }
+
+  // 2. Handle Applies (Mandarin / Non-Mandarin / Other)
+  const currentApplies = recruiter.applicants.filter(a => !a.actionType || a.actionType === 'APPLY');
+  
+  // Calculate needed 'Other' count for Apply
+  let neededOther = grandTotalApply - mandarinTotal - nonMandarinTotal;
   if (neededOther < 0) neededOther = 0;
 
-  // Separate existing
-  const currentMandarin = recruiter.applicants.filter(a => a.category === 'MANDARIN');
-  const currentNonMandarin = recruiter.applicants.filter(a => a.category === 'NON_MANDARIN');
-  const currentOther = recruiter.applicants.filter(a => a.category === 'OTHER');
+  // Separate existing applies
+  const currentMandarin = currentApplies.filter(a => a.category === 'MANDARIN');
+  const currentNonMandarin = currentApplies.filter(a => a.category === 'NON_MANDARIN');
+  const currentOther = currentApplies.filter(a => a.category === 'OTHER');
 
   // Calc Diffs
   const diffM = mandarinTotal - currentMandarin.length;
@@ -280,7 +264,7 @@ export const syncCategoryCounts = (
 
   // Adjust Mandarin
   if (diffM > 0) {
-      const newM = createApplicants(diffM, recruiter.applicants.length, targetDateStr, 'MANDARIN');
+      const newM = createApplicants(diffM, recruiter.applicants.length + 100, targetDateStr, 'MANDARIN', 'APPLY');
       finalMandarin = [...finalMandarin, ...newM];
   } else if (diffM < 0) {
       finalMandarin = finalMandarin.slice(0, mandarinTotal);
@@ -288,7 +272,7 @@ export const syncCategoryCounts = (
 
   // Adjust Non-Mandarin
   if (diffNM > 0) {
-      const newNM = createApplicants(diffNM, recruiter.applicants.length + 1000, targetDateStr, 'NON_MANDARIN');
+      const newNM = createApplicants(diffNM, recruiter.applicants.length + 1000, targetDateStr, 'NON_MANDARIN', 'APPLY');
       finalNonMandarin = [...finalNonMandarin, ...newNM];
   } else if (diffNM < 0) {
       finalNonMandarin = finalNonMandarin.slice(0, nonMandarinTotal);
@@ -296,13 +280,14 @@ export const syncCategoryCounts = (
 
   // Adjust Other
   if (diffO > 0) {
-      const newO = createApplicants(diffO, recruiter.applicants.length + 2000, targetDateStr, 'OTHER');
+      const newO = createApplicants(diffO, recruiter.applicants.length + 2000, targetDateStr, 'OTHER', 'APPLY');
       finalOther = [...finalOther, ...newO];
   } else if (diffO < 0) {
       finalOther = finalOther.slice(0, neededOther);
   }
 
-  recruiter.applicants = [...finalMandarin, ...finalNonMandarin, ...finalOther];
+  // Combine Drop + Apply
+  recruiter.applicants = [...finalDrops, ...finalMandarin, ...finalNonMandarin, ...finalOther];
 
   all[index] = recruiter;
   saveData(all);
@@ -314,14 +299,14 @@ export const syncCategoryCounts = (
 export const getRecruiterCampaignScore = (recruiter: Recruiter, config: CampaignConfig): number => {
     const start = new Date(config.startDate).getTime();
     const end = new Date(config.endDate).getTime();
-    
-    // End of day adjustment
     const endOfDay = new Date(end);
     endOfDay.setHours(23, 59, 59, 999);
     
+    // Only count 'APPLY' towards the main campaign score if not specified otherwise
     return recruiter.applicants.filter(app => {
         const appTime = new Date(app.appliedDate).getTime();
-        return appTime >= start && appTime <= endOfDay.getTime();
+        const isApply = !app.actionType || app.actionType === 'APPLY';
+        return appTime >= start && appTime <= endOfDay.getTime() && isApply;
     }).length;
 };
 
@@ -337,10 +322,14 @@ export const getRecruiterSplitScore = (recruiter: Recruiter, config: CampaignCon
         return appTime >= start && appTime <= endOfDay.getTime();
     });
 
+    const drops = validApps.filter(a => a.actionType === 'DROP');
+    const applies = validApps.filter(a => !a.actionType || a.actionType === 'APPLY');
+
     return {
-        total: validApps.length,
-        mandarin: validApps.filter(a => a.category === 'MANDARIN').length,
-        nonMandarin: validApps.filter(a => a.category === 'NON_MANDARIN').length,
-        other: validApps.filter(a => a.category === 'OTHER').length
+        totalApply: applies.length,
+        mandarinApply: applies.filter(a => a.category === 'MANDARIN').length,
+        nonMandarinApply: applies.filter(a => a.category === 'NON_MANDARIN').length,
+        otherApply: applies.filter(a => a.category === 'OTHER').length,
+        dropResume: drops.length
     };
 };

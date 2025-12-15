@@ -8,6 +8,7 @@ export interface Applicant {
   appliedDate: string; // ISO string
   source: string;
   category: ApplicantCategory; // Replaces isMandarin
+  actionType?: 'APPLY' | 'DROP'; // New field to distinguish challenge type
 }
 
 export interface Recruiter {

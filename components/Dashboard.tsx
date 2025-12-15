@@ -11,7 +11,6 @@ import {
   saveCampaignConfig,
   getRecruiterSplitScore 
 } from '../services/storage';
-import { analyzePortalData, AnalysisResult } from '../services/gemini';
 
 interface DashboardProps {
   currentUser: Recruiter | null;
@@ -25,7 +24,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
   
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalType, setModalType] = useState<'UPDATE' | 'CREATE' | 'CAMPAIGN' | 'SYNC'>('UPDATE');
+  const [modalType, setModalType] = useState<'UPDATE' | 'CREATE' | 'CAMPAIGN'>('UPDATE');
   const [loading, setLoading] = useState(false);
 
   // Selected for editing
@@ -33,17 +32,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
   
   // Form Inputs
   const [formName, setFormName] = useState('');
-  const [formTotal, setFormTotal] = useState(0);
-  const [formMandarin, setFormMandarin] = useState(0);
-  const [formNonMandarin, setFormNonMandarin] = useState(0);
+  
+  // Stats Inputs
+  const [formTotalApply, setFormTotalApply] = useState(0);
+  const [formMandarinApply, setFormMandarinApply] = useState(0);
+  const [formNonMandarinApply, setFormNonMandarinApply] = useState(0);
+  const [formDropResume, setFormDropResume] = useState(0);
 
   // Campaign Form Inputs
   const [formStartDate, setFormStartDate] = useState('');
   const [formEndDate, setFormEndDate] = useState('');
-
-  // Sync / AI Inputs
-  const [syncText, setSyncText] = useState('');
-  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
 
   // Load Data
   useEffect(() => {
@@ -58,28 +56,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
       const split = getRecruiterSplitScore(r, config);
       return { ...r, stats: split };
     });
-    // Sort by Total Descending
-    return scored.sort((a, b) => b.stats.total - a.stats.total);
+    // Sort by Total Apply Descending
+    return scored.sort((a, b) => b.stats.totalApply - a.stats.totalApply);
   }, [allRecruiters, config]);
-
-  // Derived state: Current user's rank and stats
-  const currentUserStats = useMemo(() => {
-    if (!currentUser) return null;
-    const index = leaderboard.findIndex(r => r.id === currentUser.id);
-    if (index === -1) return null;
-    return {
-      rank: index + 1,
-      data: leaderboard[index]
-    };
-  }, [leaderboard, currentUser]);
 
   const handleOpenUpdate = (recruiter: Recruiter) => {
     const stats = getRecruiterSplitScore(recruiter, config);
     setSelectedRecruiterId(recruiter.id);
     setFormName(recruiter.name);
-    setFormTotal(stats.total);
-    setFormMandarin(stats.mandarin);
-    setFormNonMandarin(stats.nonMandarin);
+    setFormTotalApply(stats.totalApply);
+    setFormMandarinApply(stats.mandarinApply);
+    setFormNonMandarinApply(stats.nonMandarinApply);
+    setFormDropResume(stats.dropResume);
     setModalType('UPDATE');
     setIsModalOpen(true);
   };
@@ -97,25 +85,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
     setIsModalOpen(true);
   };
 
-  const handleOpenSync = () => {
-    if (!currentUser) return;
-    setSyncText('');
-    setAnalysisResult(null);
-    setModalType('SYNC');
-    setIsModalOpen(true);
-  };
-
   const handleCloseModal = () => {
     setIsModalOpen(false);
-    setLoading(false);
-    setAnalysisResult(null);
-  };
-
-  const handleAnalyze = async () => {
-    if (!syncText.trim()) return;
-    setLoading(true);
-    const result = await analyzePortalData(syncText);
-    setAnalysisResult(result);
     setLoading(false);
   };
 
@@ -132,14 +103,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
       }
     } else if (modalType === 'UPDATE' && selectedRecruiterId) {
       updateRecruiterName(selectedRecruiterId, formName);
-      syncCategoryCounts(selectedRecruiterId, formMandarin, formNonMandarin, formTotal);
+      syncCategoryCounts(
+          selectedRecruiterId, 
+          formMandarinApply, 
+          formNonMandarinApply, 
+          formTotalApply, 
+          formDropResume
+      );
     } else if (modalType === 'CAMPAIGN') {
       const newConfig = { startDate: formStartDate, endDate: formEndDate };
       saveCampaignConfig(newConfig);
       setConfig(newConfig);
-    } else if (modalType === 'SYNC' && currentUser && analysisResult) {
-      // Sync logic for current user
-      syncCategoryCounts(currentUser.id, analysisResult.mandarin, analysisResult.nonMandarin, analysisResult.total);
     }
 
     // Refresh local state immediately
@@ -173,7 +147,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
       case 'CREATE': return 'Add New Recruiter';
       case 'UPDATE': return 'Update Recruiter Stats';
       case 'CAMPAIGN': return 'Edit Campaign Duration';
-      case 'SYNC': return 'Sync Portal Data';
       default: return '';
     }
   };
@@ -191,7 +164,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
                </span>
              )}
            </div>
-           <p className="text-slate-500 mt-1 mb-2">Live tracking of candidate applications</p>
+           <p className="text-slate-500 mt-1 mb-2">Tracking "Drop Resume" and "Apply" challenges.</p>
            
            <div className="flex flex-wrap gap-2">
             {config.startDate && (
@@ -235,8 +208,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
               <tr className="bg-[#0c0f74] text-white">
                 <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider w-16 text-center">Rank</th>
                 <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider">Recruiter</th>
-                <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right">Mandarin</th>
-                <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right">Non-Mandarin</th>
+                <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right bg-indigo-900/30">Drop Resume</th>
+                <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right">Apply (Mandarin)</th>
+                <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right">Apply (Non-Man)</th>
                 <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-right text-amber-300">Total Apply</th>
                 {isAdmin && <th className="py-4 px-6 text-sm font-bold uppercase tracking-wider text-center w-24">Action</th>}
               </tr>
@@ -273,14 +247,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
                       </div>
                     </div>
                   </td>
-                  <td className="py-4 px-6 text-right font-medium text-slate-600">
-                    {recruiter.stats.mandarin}
+                  <td className="py-4 px-6 text-right font-medium text-slate-800 bg-slate-50/50">
+                    {recruiter.stats.dropResume}
                   </td>
                   <td className="py-4 px-6 text-right font-medium text-slate-600">
-                    {recruiter.stats.nonMandarin}
+                    {recruiter.stats.mandarinApply}
+                  </td>
+                  <td className="py-4 px-6 text-right font-medium text-slate-600">
+                    {recruiter.stats.nonMandarinApply}
                   </td>
                   <td className="py-4 px-6 text-right">
-                    <span className="text-xl font-bold text-[#0c0f74]">{recruiter.stats.total}</span>
+                    <span className="text-xl font-bold text-[#0c0f74]">{recruiter.stats.totalApply}</span>
                   </td>
                   {isAdmin && (
                     <td className="py-4 px-6 text-center">
@@ -308,7 +285,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
               ))}
               {leaderboard.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
+                  <td colSpan={7} className="py-8 text-center text-slate-500">
                     No recruiters found. Add one to start the race!
                   </td>
                 </tr>
@@ -350,46 +327,64 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
 
               {/* Stats Fields - Only for UPDATE */}
               {modalType === 'UPDATE' && (
-                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Applicant Counts</p>
-                    
-                    <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-4">
+                    {/* Drop Resume Challenge */}
+                    <div className="bg-blue-50 p-4 rounded-xl border border-blue-100">
+                        <p className="text-xs font-bold text-blue-800 uppercase tracking-wider mb-2">Drop Resume Challenge</p>
                         <div>
-                            <label className="block text-sm font-semibold text-slate-700 mb-1">Mandarin</label>
+                            <label className="block text-sm font-semibold text-slate-700 mb-1">Total Dropped Resumes</label>
                             <input 
                                 type="number" 
                                 min="0"
-                                value={formMandarin}
-                                onChange={(e) => setFormMandarin(Number(e.target.value))}
-                                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-[#0c0f74] outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-slate-700 mb-1">Non-Mandarin</label>
-                            <input 
-                                type="number" 
-                                min="0"
-                                value={formNonMandarin}
-                                onChange={(e) => setFormNonMandarin(Number(e.target.value))}
+                                value={formDropResume}
+                                onChange={(e) => setFormDropResume(Number(e.target.value))}
                                 className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-[#0c0f74] outline-none"
                             />
                         </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200">
-                        <label className="block text-sm font-bold text-[#0c0f74] mb-1">Total Apply (Official Count)</label>
-                        <div className="flex items-center gap-2">
-                            <input 
-                                type="number" 
-                                min="0"
-                                value={formTotal}
-                                onChange={(e) => setFormTotal(Number(e.target.value))}
-                                className="w-full bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2 text-lg font-bold text-[#0c0f74] focus:ring-2 focus:ring-[#0c0f74] outline-none"
-                            />
+                    {/* Apply Challenge */}
+                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Apply Challenge</p>
+                        
+                        <div className="grid grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">Mandarin</label>
+                                <input 
+                                    type="number" 
+                                    min="0"
+                                    value={formMandarinApply}
+                                    onChange={(e) => setFormMandarinApply(Number(e.target.value))}
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-[#0c0f74] outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">Non-Mandarin</label>
+                                <input 
+                                    type="number" 
+                                    min="0"
+                                    value={formNonMandarinApply}
+                                    onChange={(e) => setFormNonMandarinApply(Number(e.target.value))}
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-[#0c0f74] outline-none"
+                                />
+                            </div>
                         </div>
-                        <p className="text-xs text-slate-400 mt-1">
-                            Manually set the total. If Total &gt; (Mandarin + Non-Mandarin), the difference is categorized as "Other".
-                        </p>
+
+                        <div className="pt-2 border-t border-slate-200">
+                            <label className="block text-sm font-bold text-[#0c0f74] mb-1">Total Apply (Official Count)</label>
+                            <div className="flex items-center gap-2">
+                                <input 
+                                    type="number" 
+                                    min="0"
+                                    value={formTotalApply}
+                                    onChange={(e) => setFormTotalApply(Number(e.target.value))}
+                                    className="w-full bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2 text-lg font-bold text-[#0c0f74] focus:ring-2 focus:ring-[#0c0f74] outline-none"
+                                />
+                            </div>
+                            <p className="text-xs text-slate-400 mt-1">
+                                Manually set the Total Apply count. If Total &gt; (Mandarin + Non-Mandarin), the difference is categorized as "Other".
+                            </p>
+                        </div>
                     </div>
                 </div>
               )}
@@ -423,107 +418,29 @@ export const Dashboard: React.FC<DashboardProps> = ({ currentUser, isAdmin, onRe
                 </div>
               )}
 
-              {/* Sync Portal Logic - Only for SYNC */}
-              {modalType === 'SYNC' && (
-                <div className="space-y-4">
-                    <p className="text-sm text-slate-600">
-                        Go to your recruitment portal, select your candidate list (CTRL+A), copy it (CTRL+C), and paste it below. 
-                        Our AI will extract the numbers for you.
-                    </p>
-                    
-                    <textarea
-                        value={syncText}
-                        onChange={(e) => setSyncText(e.target.value)}
-                        placeholder="Paste copied text here..."
-                        className="w-full h-40 bg-slate-50 border border-slate-300 rounded-lg p-3 text-xs font-mono focus:ring-2 focus:ring-[#0c0f74] outline-none resize-none"
-                    />
-
-                    {analysisResult && (
-                        <div className="bg-green-50 border border-green-200 rounded-xl p-4 animate-fade-in">
-                            <h4 className="font-bold text-green-800 text-sm mb-2 flex items-center gap-2">
-                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                Analysis Complete
-                            </h4>
-                            <div className="grid grid-cols-3 gap-2 mb-2">
-                                <div className="bg-white p-2 rounded border border-green-100 text-center">
-                                    <div className="text-xs text-slate-500 uppercase">Total</div>
-                                    <div className="font-bold text-xl text-green-700">{analysisResult.total}</div>
-                                </div>
-                                <div className="bg-white p-2 rounded border border-green-100 text-center">
-                                    <div className="text-xs text-slate-500 uppercase">Mandarin</div>
-                                    <div className="font-bold text-lg text-slate-700">{analysisResult.mandarin}</div>
-                                </div>
-                                <div className="bg-white p-2 rounded border border-green-100 text-center">
-                                    <div className="text-xs text-slate-500 uppercase">Non-Mand</div>
-                                    <div className="font-bold text-lg text-slate-700">{analysisResult.nonMandarin}</div>
-                                </div>
-                            </div>
-                            <p className="text-xs text-green-800 italic">"{analysisResult.reasoning}"</p>
-                        </div>
-                    )}
-
-                    <div className="flex gap-3">
-                        {!analysisResult ? (
-                            <button 
-                                type="button" 
-                                onClick={handleAnalyze}
-                                disabled={loading || !syncText}
-                                className="w-full py-3 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2"
-                            >
-                                {loading ? 'Analyzing...' : (
-                                    <>
-                                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.384-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" /></svg>
-                                        Analyze Data
-                                    </>
-                                )}
-                            </button>
-                        ) : (
-                            <div className="flex gap-3 w-full">
-                                <button 
-                                    type="button" 
-                                    onClick={() => setAnalysisResult(null)}
-                                    className="flex-1 py-3 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50"
-                                >
-                                    Retry
-                                </button>
-                                <button 
-                                    type="submit"
-                                    className="flex-[2] py-3 bg-green-600 text-white font-bold rounded-xl hover:bg-green-700 shadow-lg shadow-green-900/20"
-                                >
-                                    Confirm Update
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                </div>
-              )}
-
-              {/* Action Buttons for non-sync/non-analyze modes */}
-              {modalType !== 'SYNC' && (
-                <div className="pt-4 flex gap-3">
-                    <button 
-                    type="button" 
-                    onClick={handleCloseModal}
-                    className="flex-1 py-3 px-4 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50 transition-colors"
-                    >
-                    Cancel
-                    </button>
-                    <button 
-                    type="submit" 
-                    disabled={loading}
-                    className="flex-1 py-3 px-4 bg-[#0c0f74] text-white font-bold rounded-xl hover:bg-indigo-900 transition-colors shadow-lg shadow-indigo-900/20 disabled:opacity-70 flex justify-center"
-                    >
-                    {loading ? (
-                        <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                    ) : (
-                        'Save Changes'
-                    )}
-                    </button>
-                </div>
-              )}
+              <div className="pt-4 flex gap-3">
+                  <button 
+                  type="button" 
+                  onClick={handleCloseModal}
+                  className="flex-1 py-3 px-4 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50 transition-colors"
+                  >
+                  Cancel
+                  </button>
+                  <button 
+                  type="submit" 
+                  disabled={loading}
+                  className="flex-1 py-3 px-4 bg-[#0c0f74] text-white font-bold rounded-xl hover:bg-indigo-900 transition-colors shadow-lg shadow-indigo-900/20 disabled:opacity-70 flex justify-center"
+                  >
+                  {loading ? (
+                      <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                  ) : (
+                      'Save Changes'
+                  )}
+                  </button>
+              </div>
             </form>
           </div>
         </div>
